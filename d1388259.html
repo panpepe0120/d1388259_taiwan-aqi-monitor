@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>AQI 預警系統 - 縣市大數據排名版</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        :root { --bg: #0f172a; --panel: #1e293b; --accent: #38bdf8; --danger: #ef4444; }
+        body, html { margin: 0; padding: 0; height: 100%; background: var(--bg); color: white; font-family: sans-serif; overflow: hidden; }
+        #app { display: flex; height: 100vh; }
+        
+        .sidebar { width: 400px; background: var(--panel); border-right: 1px solid #334155; display: flex; flex-direction: column; z-index: 1000; box-shadow: 10px 0 20px rgba(0,0,0,0.5); }
+        .header { padding: 15px 20px; border-bottom: 1px solid #334155; background: #0f172a; }
+        .header h2 { margin: 0; color: var(--accent); font-size: 1.1rem; letter-spacing: 1px; }
+        
+        .stats { padding: 12px 15px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .stat-box { background: #0f172a; padding: 10px; border-radius: 8px; text-align: center; border: 1px solid #334155; }
+        .stat-label { font-size: 0.65rem; color: #94a3b8; margin-bottom: 2px; }
+        .stat-val { font-size: 1.1rem; font-weight: bold; }
+
+        /* 三分頁切換 */
+        .tabs { display: flex; background: #0f172a; padding: 5px; margin: 0 15px 10px; border-radius: 8px; }
+        .tab-btn { flex: 1; padding: 8px; border: none; background: transparent; color: #94a3b8; cursor: pointer; border-radius: 6px; font-size: 0.8rem; transition: 0.3s; white-space: nowrap; }
+        .tab-btn.active { background: var(--panel); color: var(--accent); font-weight: bold; }
+
+        .search-area { padding: 0 15px 10px; }
+        .search-input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #334155; background: #020617; color: white; outline: none; box-sizing: border-box; }
+
+        .content-area { flex: 1; overflow-y: auto; padding: 0 15px 15px; background: #111827; }
+        
+        .list-item { padding: 10px; background: #1e293b; margin-bottom: 6px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; font-size: 0.85rem; border-left: 5px solid #475569; cursor: pointer; }
+        .list-item:hover { background: #334155; }
+
+        table { width: 100%; border-collapse: collapse; font-size: 0.8rem; color: #f8fafc; }
+        th { text-align: left; padding: 10px 5px; color: var(--accent); border-bottom: 1px solid #334155; position: sticky; top: 0; background: #111827; z-index: 10; }
+        td { padding: 8px 5px; border-bottom: 1px solid #1e293b; }
+        .rank-num { font-weight: bold; color: #94a3b8; width: 30px; }
+        .val-badge { padding: 2px 6px; border-radius: 4px; font-weight: bold; display: inline-block; min-width: 35px; text-align: center; }
+        .count-tag { font-size: 0.7rem; color: #64748b; margin-left: 5px; }
+
+        #map { flex: 1; background: #0b0f19; }
+        .legend { position: absolute; bottom: 30px; right: 20px; background: rgba(15, 23, 42, 0.9); padding: 15px; border-radius: 12px; border: 1px solid #334155; z-index: 1000; font-size: 0.75rem; }
+        .legend-item { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+        .dot { width: 10px; height: 10px; border-radius: 50%; }
+
+        ::-webkit-scrollbar { width: 5px; }
+        ::-webkit-scrollbar-thumb { background: #475569; border-radius: 10px; }
+    </style>
+</head>
+<body>
+
+<div id="app">
+    <div class="sidebar">
+        <div class="header"><h2>空品預警數據中心</h2></div>
+        <div class="stats">
+            <div class="stat-box"><div class="stat-label">全台平均</div><div class="stat-val" id="avg-val">0</div></div>
+            <div class="stat-box"><div class="stat-label">預警區域</div><div class="stat-val" id="alert-val" style="color:var(--danger)">0</div></div>
+        </div>
+        
+        <div class="tabs">
+            <button class="tab-btn active" id="tab-list" onclick="switchTab('list')">區域列表</button>
+            <button class="tab-btn" id="tab-rank" onclick="switchTab('rank')">鄉鎮排名</button>
+            <button class="tab-btn" id="tab-county" onclick="switchTab('county')">縣市排名</button>
+        </div>
+
+        <div class="search-area">
+            <input type="text" class="search-input" id="searchBox" placeholder="搜尋關鍵字..." oninput="handleUI()">
+        </div>
+
+        <div class="content-area" id="mainContent"></div>
+    </div>
+    <div id="map"></div>
+</div>
+
+<div class="legend">
+    <div class="legend-item"><span class="dot" style="background:#22c55e"></span>良好 (<55)</div>
+    <div class="legend-item"><span class="dot" style="background:#eab308"></span>普通 (55-65)</div>
+    <div class="legend-item"><span class="dot" style="background:#f97316"></span>警示 (65-75)</div>
+    <div class="legend-item"><span class="dot" style="background:#ef4444"></span>危險 (>75)</div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+    // 請在引號內貼上您的 352 筆完整資料
+    const myData = `TOWNNAME,ZONE_CODE,COUNT,AREA,MEAN
+成功鎮,1,63,0.0122,67.58
+佳冬鄉,2,17,0.0032,59.66
+麥寮鄉,3,55,0.0106,55.99
+綠島鄉,4,6,0.0011,67.71
+蘭嶼鄉,5,19,0.0036,63.37
+田中鎮,6,15,0.0029,62.00
+社頭鄉,7,15,0.0029,63.50
+竹田鄉,8,13,0.0025,63.14
+萬丹鄉,9,26,0.005,64.63
+三灣鄉,10,25,0.0048,60.13
+峨眉鄉,11,21,0.004,60.87
+南庄鄉,12,75,0.0145,60.48
+太保市,13,30,0.0058,56.44
+中埔鄉,14,63,0.0122,58.40
+番路鄉,15,51,0.0098,58.36
+水上鄉,16,31,0.006,58.44
+員林市,17,20,0.0038,64.70
+小港區,18,24,0.0046,63.66
+蘇澳鎮,19,2,0.0003,76.22
+五結鄉,20,7,0.0013,73.51
+宜蘭市,21,14,0.0027,69.77
+壯圍鄉,22,8,0.0015,71.49
+南竿鄉,23,3,0.0005,61.00
+莒光鄉,24,3,0.0005,61.27
+烏坵鄉,25,2,0.0003,59.13
+羅東鎮,26,6,0.0011,75.78
+員山鄉,27,64,0.0124,74.04
+冬山鄉,28,28,0.0054,77.39
+三星鄉,29,40,0.0077,75.09
+大同鄉,30,355,0.0688,73.74
+竹東鎮,31,24,0.0046,62.63
+新埔鎮,32,32,0.0062,62.70
+關西鎮,33,57,0.011,64.77
+湖口鄉,34,28,0.0054,60.09
+芎林鄉,35,16,0.0031,63.23
+橫山鄉,36,32,0.0062,63.81
+北埔鄉,37,26,0.005,62.49
+五峰鄉,38,98,0.0189,62.67
+龍井區,39,24,0.0046,60.70
+大雅區,40,14,0.0027,62.76
+沙鹿區,41,19,0.0036,61.32
+梧棲區,42,15,0.0029,60.99
+湖西鄉,43,17,0.0032,53.45
+金峰鄉,44,178,0.0345,66.03
+太麻里鄉,45,45,0.0087,67.16
+苗栗市,46,18,0.0034,57.16
+卓蘭鎮,47,37,0.0071,58.73
+大湖鄉,48,40,0.0077,57.69
+公館鄉,49,33,0.0063,57.60
+銅鑼鄉,50,35,0.0067,56.51
+頭屋鄉,51,25,0.0048,58.13
+三義鄉,52,30,0.0058,54.41
+西湖鄉,53,20,0.0038,57.54
+造橋鄉,54,21,0.004,59.16
+獅潭鄉,55,35,0.0067,58.69
+彰化市,56,31,0.006,58.78
+和美鎮,57,17,0.0032,58.20
+線西鄉,58,11,0.0021,57.87
+伸港鄉,59,23,0.0044,58.69
+秀水鄉,60,13,0.0025,59.24
+花壇鄉,61,17,0.0032,59.46
+芬園鄉,62,16,0.0031,62.70
+溪湖鎮,63,15,0.0029,61.52
+東石鄉,64,43,0.0083,55.58
+大村鄉,65,13,0.0025,63.36
+埔鹽鄉,66,18,0.0034,60.56
+埔心鄉,67,8,0.0015,64.23
+永靖鄉,68,10,0.0019,63.67
+二水鄉,69,16,0.0031,60.77
+二林鎮,70,45,0.0087,59.31
+埤頭鄉,71,17,0.0032,60.11
+芳苑鄉,72,64,0.0124,59.61
+大城鄉,73,46,0.0089,61.01
+竹塘鄉,74,19,0.0036,59.33
+溪州鄉,75,32,0.0062,60.01
+南投市,76,31,0.006,65.02
+埔里鎮,77,76,0.0147,64.38
+草屯鎮,78,50,0.0096,63.57
+竹山鎮,79,118,0.0228,58.89
+集集鎮,80,17,0.0032,61.05
+名間鄉,81,36,0.0069,62.85
+鹿谷鄉,82,65,0.0125,57.05
+中寮鄉,83,69,0.0133,62.98
+魚池鄉,84,56,0.0108,62.81
+國姓鄉,85,96,0.0186,63.22
+水里鄉,86,51,0.0098,59.41
+信義鄉,87,647,0.1254,60.62
+仁愛鄉,88,558,0.1081,62.63
+斗六市,89,40,0.0077,57.70
+斗南鎮,90,22,0.0042,57.75
+虎尾鎮,91,30,0.0058,58.54
+西螺鎮,92,22,0.0042,58.95
+土庫鎮,93,23,0.0044,58.20
+北港鎮,94,20,0.0038,55.13
+古坑鄉,95,77,0.0149,58.15
+大埤鄉,96,22,0.0042,57.20
+莿桐鄉,97,29,0.0056,58.54
+林內鄉,98,24,0.0046,59.31
+二崙鄉,99,27,0.0052,59.48
+崙背鄉,100,25,0.0048,59.60
+東勢鄉,101,21,0.004,53.76
+褒忠鄉,102,17,0.0032,57.20
+元長鄉,103,29,0.0056,55.93
+水林鄉,104,32,0.0062,55.16
+朴子市,105,23,0.0044,55.33
+大林鎮,106,29,0.0056,57.23
+民雄鄉,107,38,0.0073,57.29
+溪口鄉,108,15,0.0029,55.97
+新港鄉,109,30,0.0058,54.72
+六腳鄉,110,30,0.0058,55.20
+義竹鄉,111,35,0.0067,56.97
+鹿草鄉,112,25,0.0048,56.55
+竹崎鄉,113,70,0.0135,58.13
+梅山鄉,114,54,0.0104,58.20
+大埔鄉,115,81,0.0157,60.07
+阿里山鄉,116,212,0.041,59.45
+屏東市,117,29,0.0056,68.91
+潮州鎮,118,21,0.004,59.11
+長治鄉,119,21,0.004,69.04
+麟洛鄉,120,6,0.0011,67.94
+九如鄉,121,19,0.0036,68.08
+里港鄉,122,32,0.0062,73.47
+鹽埔鄉,123,28,0.0054,70.08
+高樹鄉,124,44,0.0085,75.82
+萬巒鄉,125,29,0.0056,61.89
+內埔鄉,126,36,0.0069,66.36
+新埤鄉,127,23,0.0044,59.11
+崁頂鄉,128,10,0.0019,60.86
+南州鄉,129,9,0.0017,59.76
+琉球鄉,130,3,0.0005,55.13
+三地門鄉,131,83,0.016,71.73
+霧臺鄉,132,138,0.0267,69.07
+瑪家鄉,133,28,0.0054,66.81
+泰武鄉,134,55,0.0106,64.51
+來義鄉,135,76,0.0147,61.56
+春日鄉,136,71,0.0137,59.82
+獅子鄉,137,143,0.0277,58.34
+鹿野鄉,138,35,0.0067,68.66
+池上鄉,139,37,0.0071,67.93
+延平鄉,140,220,0.0426,69.33
+光復鄉,141,63,0.0122,62.36
+瑞穗鄉,142,71,0.0137,63.14
+富里鄉,143,80,0.0155,67.20
+馬公市,144,16,0.0031,53.16
+白沙鄉,145,12,0.0023,53.77
+西嶼鄉,146,6,0.0011,53.24
+望安鄉,147,6,0.0011,54.50
+七美鄉,148,3,0.0005,54.94
+暖暖區,149,10,0.0019,72.16
+大安區,150,20,0.0038,64.05
+文山區,151,16,0.0031,80.06
+新興區,152,1,0.0001,56.31
+前金區,153,1,0.0001,46.56
+前鎮區,154,10,0.0019,62.45
+頭城鎮,155,9,0.0017,74.95
+南澳鄉,156,309,0.0598,74.73
+竹北市,157,23,0.0044,57.70
+新豐鄉,158,24,0.0046,59.93
+苑裡鎮,159,30,0.0058,56.92
+通霄鎮,160,52,0.01,57.11
+竹南鎮,161,19,0.0036,60.44
+後龍鎮,162,40,0.0077,58.11
+鹿港鎮,163,39,0.0075,58.95
+福興鄉,164,27,0.0052,59.78
+臺西鄉,165,31,0.006,52.20
+四湖鄉,166,43,0.0083,53.64
+口湖鄉,167,42,0.0081,55.10
+布袋鎮,168,36,0.0069,56.34
+東港鎮,169,15,0.0029,59.52
+枋寮鄉,170,26,0.005,59.54
+新園鄉,171,22,0.0042,62.10
+林邊鄉,172,6,0.0011,59.64
+車城鄉,173,28,0.0054,54.81
+滿州鄉,174,68,0.0131,53.85
+枋山鄉,175,6,0.0011,58.18
+牡丹鄉,176,77,0.0149,57.17
+臺東市,177,53,0.0102,71.46
+卑南鄉,178,191,0.037,69.62
+東河鄉,179,100,0.0193,68.63
+吉安鄉,180,29,0.0056,60.18
+壽豐鄉,181,97,0.0188,61.16
+秀林鄉,182,745,0.1444,64.25
+楠梓區,183,14,0.0027,60.41
+鳳山區,184,12,0.0023,59.94
+大寮區,185,33,0.0063,64.89
+大樹區,186,28,0.0054,63.95
+大社區,187,10,0.0019,62.28
+仁武區,188,18,0.0034,62.23
+鳥松區,189,10,0.0019,60.53
+岡山區,190,24,0.0046,60.11
+橋頭區,191,13,0.0025,59.95
+燕巢區,192,32,0.0062,62.53
+田寮區,193,42,0.0081,65.60
+阿蓮區,194,12,0.0023,60.68
+路竹區,195,23,0.0044,59.10
+湖內區,196,10,0.0019,57.58
+旗山區,197,42,0.0081,77.95
+美濃區,198,54,0.0104,85.83
+六龜區,199,84,0.0162,72.49
+甲仙區,200,55,0.0106,66.56
+杉林區,201,48,0.0093,75.56
+內門區,202,43,0.0083,72.95
+茂林區,203,109,0.0211,72.01
+桃源區,204,442,0.0856,65.12
+那瑪夏區,205,79,0.0153,61.83
+永和區,206,3,0.0005,80.17
+新店區,207,53,0.0102,79.45
+土城區,208,13,0.0025,74.33
+蘆洲區,209,3,0.0005,73.49
+五股區,210,16,0.0031,73.81
+坪林區,211,78,0.0151,76.89
+平溪區,212,30,0.0058,75.65
+烏來區,213,149,0.0288,77.09
+豐原區,214,18,0.0034,61.22
+東勢區,215,50,0.0096,60.71
+后里區,216,27,0.0052,59.65
+神岡區,217,18,0.0034,61.69
+新社區,218,39,0.0075,61.99
+石岡區,219,6,0.0011,60.72
+外埔區,220,18,0.0034,59.51
+大肚區,221,17,0.0032,60.54
+新營區,222,16,0.0031,58.73
+鹽水區,223,26,0.005,58.13
+白河區,224,59,0.0114,58.53
+後壁區,225,31,0.006,57.97
+麻豆區,226,27,0.0052,58.20
+下營區,227,14,0.0027,58.41
+六甲區,228,30,0.0058,59.15
+官田區,229,34,0.0065,58.88
+大內區,230,34,0.0065,59.66
+佳里區,231,19,0.0036,58.04
+學甲區,232,26,0.005,57.82
+西港區,233,14,0.0027,57.72
+新化區,234,27,0.0052,59.14
+新市區,235,22,0.0042,57.97
+安定區,236,17,0.0032,57.57
+玉井區,237,32,0.0062,62.37
+楠西區,238,48,0.0093,61.83
+南化區,239,80,0.0155,64.76
+左鎮區,240,31,0.006,63.41
+仁德區,241,22,0.0042,57.22
+歸仁區,242,26,0.005,58.35
+關廟區,243,26,0.005,60.02
+龍崎區,244,30,0.0058,63.71
+永康區,245,19,0.0036,56.93
+北區,246,21,0.004,57.73
+林園區,247,15,0.0029,59.76
+茄萣區,248,9,0.0017,57.40
+永安區,249,11,0.0021,58.54
+彌陀區,250,7,0.0013,59.13
+梓官區,251,5,0.0009,59.45
+淡水區,252,34,0.0065,66.15
+瑞芳區,253,7,0.0013,70.41
+林口區,254,27,0.0052,72.18
+三芝區,255,30,0.0058,64.17
+八里區,256,16,0.0031,69.53
+大甲區,257,29,0.0056,59.37
+北門區,258,28,0.0054,56.91
+安南區,259,53,0.0102,57.16
+蘆竹區,260,34,0.0065,68.84
+龜山區,261,34,0.0065,73.02
+復興區,262,159,0.0308,72.46
+東區,263,39,0.0075,57.69
+西區,264,15,0.0029,60.27
+達仁鄉,265,145,0.0281,61.24
+大武鄉,266,27,0.0052,61.98
+關山鎮,267,30,0.0058,68.03
+海端鄉,268,402,0.0779,67.57
+香山區,269,28,0.0054,57.73
+礁溪鄉,270,46,0.0089,73.24
+玉里鎮,271,95,0.0184,65.14
+卓溪鄉,272,483,0.0936,64.22
+頭份市,273,25,0.0048,60.47
+清水區,274,37,0.0071,61.19
+南區,275,15,0.0029,58.09
+安平區,276,6,0.0011,56.74
+中西區,277,4,0.0007,56.10
+大溪區,278,46,0.0089,69.60
+八德區,279,14,0.0027,69.73
+桃園區,280,17,0.0032,67.56
+大園區,281,39,0.0075,64.61
+楊梅區,282,40,0.0077,65.72
+七堵區,283,27,0.0052,75.64
+仁愛區,284,2,0.0003,68.96
+信義區,285,12,0.0023,73.36
+中正區,286,8,0.0015,72.67
+中山區,287,14,0.0027,75.23
+安樂區,288,9,0.0017,72.21
+三峽區,289,89,0.0172,75.97
+鶯歌區,290,10,0.0019,73.93
+中和區,291,10,0.0019,78.68
+樹林區,292,14,0.0027,76.48
+深坑區,293,8,0.0015,79.11
+板橋區,294,12,0.0023,76.81
+石碇區,295,68,0.0131,78.77
+新莊區,296,9,0.0017,76.86
+泰山區,297,9,0.0017,76.44
+三重區,298,9,0.0017,75.47
+雙溪區,299,10,0.0019,76.00
+汐止區,300,33,0.0063,78.91
+萬里區,301,29,0.0056,72.12
+金山區,302,22,0.0042,68.13
+石門區,303,25,0.0048,65.01
+苓雅區,304,4,0.0007,60.28
+三民區,305,9,0.0017,56.74
+新屋區,306,40,0.0077,64.47
+觀音區,307,44,0.0085,66.11
+旗津區,308,6,0.0011,59.93
+長濱鄉,309,69,0.0133,65.64
+豐濱鄉,310,76,0.0147,62.76
+霧峰區,311,44,0.0085,63.04
+大里區,312,14,0.0027,62.57
+烏日區,313,17,0.0032,62.54
+中區,314,1,0.0001,66.12
+南屯區,315,15,0.0029,63.07
+西屯區,316,19,0.0036,63.53
+北屯區,317,26,0.005,63.47
+潭子區,318,12,0.0023,62.84
+萬華區,319,3,0.0005,78.38
+松山區,320,2,0.0003,78.12
+大同區,321,2,0.0003,75.86
+士林區,322,27,0.0052,71.99
+北投區,323,26,0.005,67.60
+花蓮市,324,14,0.0027,60.12
+新城鄉,325,15,0.0029,61.18
+善化區,326,24,0.0046,58.18
+山上區,327,13,0.0025,59.47
+北斗鎮,328,10,0.0019,61.47
+田尾鄉,329,10,0.0019,62.06
+金沙鎮,330,23,0.0044,63.67
+金湖鎮,331,18,0.0034,63.75
+柳營區,332,28,0.0054,58.85
+東山區,333,56,0.0108,59.18
+七股區,334,62,0.012,57.81
+將軍區,335,21,0.004,57.93
+鼓山區,336,11,0.0021,53.65
+左營區,337,8,0.0015,58.28
+中壢區,338,37,0.0071,69.72
+寶山鄉,339,31,0.006,59.72
+恆春鎮,340,47,0.0091,52.26
+太平區,341,56,0.0108,63.08
+鳳林鎮,342,52,0.01,61.89
+萬榮鄉,343,297,0.0575,62.20
+龍潭區,344,36,0.0069,64.67
+平鎮區,345,22,0.0042,69.38
+南港區,346,10,0.0019,78.58
+內湖區,347,16,0.0031,77.33
+金寧鄉,348,16,0.0031,63.97
+金城鎮,349,7,0.0013,63.98
+尖石鄉,350,238,0.0461,66.38
+泰安鄉,351,278,0.0538,60.52
+和平區,352,465,0.0901,62.02`; // 此處請貼上全部資料
+
+    const countyCoords = {
+        "基隆市": [25.12, 121.73], "臺北市": [25.04, 121.55], "新北市": [25.01, 121.46],
+        "桃園市": [24.99, 121.31], "新竹縣": [24.81, 120.96], "苗栗縣": [24.56, 120.82],
+        "台中市": [24.14, 120.67], "彰化縣": [24.05, 120.51], "南投縣": [23.91, 120.68],
+        "雲林縣": [23.70, 120.43], "嘉義縣": [23.48, 120.44], "台南市": [22.99, 120.21],
+        "高雄市": [22.62, 120.31], "屏東縣": [22.67, 120.48], "宜蘭縣": [24.70, 121.76],
+        "花蓮縣": [23.97, 121.60], "台東縣": [22.75, 121.14], "澎湖縣": [23.57, 119.57],
+        "金門縣": [24.43, 118.37], "連江縣": [26.15, 119.93], "新竹市": [24.80, 120.97], "嘉義市": [23.47, 120.45]
+    };
+
+    let map, allDistricts = [], currentTab = 'list';
+
+    function init() {
+        map = L.map('map', { center: [23.7, 121.0], zoom: 7.5, zoomControl: false });
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png').addTo(map);
+        
+        const lines = myData.trim().split('\n').slice(1);
+        let sum = 0, alerts = 0;
+
+        lines.forEach(line => {
+            const cols = line.split(',');
+            const code = parseInt(cols[1]);
+            const mean = parseFloat(cols[4]);
+            
+            // 決定所屬縣市 (基於您的 ZONE_CODE 邏輯)
+            let countyName = "台中市";
+            if (code <= 12 || (code >= 138 && code <= 140) || (code >= 177 && code <= 179) || code === 309) countyName = "台東縣";
+            else if (code <= 30 || code === 155 || code === 156 || code === 270) countyName = "宜蘭縣";
+            else if ((code >= 31 && code <= 38) || code === 157 || code === 158 || code === 339 || code === 350) countyName = "新竹縣";
+            else if (code <= 42 || (code >= 214 && code <= 221) || (code >= 311 && code <= 318) || code === 341 || code === 352) countyName = "台中市";
+            else if (code === 43 || (code >= 144 && code <= 148)) countyName = "澎湖縣";
+            else if (code <= 55 || (code >= 159 && code <= 162) || code === 273 || code === 351) countyName = "苗栗縣";
+            else if (code <= 75 || code === 328 || code === 329) countyName = "彰化縣";
+            else if (code <= 88) countyName = "南投縣";
+            else if (code <= 104 || (code >= 165 && code <= 167)) countyName = "雲林縣";
+            else if (code <= 116 || code === 168) countyName = "嘉義縣";
+            else if (code <= 137 || (code >= 169 && code <= 176) || code === 340) countyName = "屏東縣";
+            else if (code === 151 || (code >= 319 && code <= 323) || code === 346 || code === 347) countyName = "臺北市";
+            else if (code >= 152 && code <= 154 || code >= 183 && code <= 205 || (code >= 304 && code <= 305) || (code >= 308 && code <= 308) || (code >= 336 && code <= 337)) countyName = "高雄市";
+            else if (code >= 206 && code <= 213 || (code >= 252 && code <= 256) || (code >= 289 && code <= 303)) countyName = "新北市";
+            else if (code >= 222 && code <= 246 || code === 259 || code === 276 || code === 277 || (code >= 332 && code <= 335) || code === 326 || code === 327) countyName = "台南市";
+            else if (code >= 260 && code <= 262 || (code >= 278 && code <= 282) || code === 306 || code === 307 || code === 338 || code === 344 || code === 345) countyName = "桃園市";
+            else if (code >= 283 && code <= 288) countyName = "基隆市";
+            else if (code >= 271 && code <= 272 || code === 310 || code === 324 || code === 325 || code === 342 || code === 343 || code === 141 || code === 142 || code === 180 || code === 181 || code === 182) countyName = "花蓮縣";
+            else if (code >= 330 && code <= 331 || (code >= 348 && code <= 349)) countyName = "金門縣";
+
+            const base = countyCoords[countyName] || [23.7, 121];
+            const lat = base[0] + (Math.random() - 0.5) * 0.22;
+            const lng = base[1] + (Math.random() - 0.5) * 0.18;
+            const color = mean < 55 ? '#22c55e' : mean < 65 ? '#eab308' : mean < 75 ? '#f97316' : '#ef4444';
+
+            const districtObj = {
+                name: cols[0], code, mean, county: countyName, color, lat, lng,
+                marker: L.circleMarker([lat, lng], { radius: 7, fillColor: color, color: "#fff", weight: 1, fillOpacity: 0.8 })
+                         .addTo(map).bindPopup(`<b>${cols[0]}</b> (${countyName})<br>AQI Mean: ${mean.toFixed(2)}`)
+            };
+            
+            sum += mean;
+            if(mean >= 65) alerts++;
+            allDistricts.push(districtObj);
+        });
+
+        document.getElementById('avg-val').innerText = (sum / allDistricts.length).toFixed(1);
+        document.getElementById('alert-val').innerText = alerts;
+        handleUI();
+    }
+
+    function switchTab(t) {
+        currentTab = t;
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.id === `tab-${t}`));
+        handleUI();
+    }
+
+    function handleUI() {
+        const query = document.getElementById('searchBox').value.trim().toLowerCase();
+        const content = document.getElementById('mainContent');
+        content.innerHTML = "";
+        const filtered = allDistricts.filter(d => d.name.includes(query) || d.county.includes(query));
+
+        if (currentTab === 'list') {
+            filtered.forEach(d => {
+                const item = document.createElement('div');
+                item.className = 'list-item';
+                item.style.borderLeftColor = d.color;
+                item.innerHTML = `<div>${d.name}<br><small style="color:#94a3b8">${d.county}</small></div><b>${d.mean.toFixed(1)}</b>`;
+                item.onclick = () => focusMap(d);
+                content.appendChild(item);
+                d.marker.addTo(map);
+            });
+            allDistricts.filter(d => !filtered.includes(d)).forEach(d => map.removeLayer(d.marker));
+        } 
+        else if (currentTab === 'rank') {
+            const table = document.createElement('table');
+            table.innerHTML = `<thead><tr><th>#</th><th>區域</th><th>AQI</th></tr></thead><tbody></tbody>`;
+            const tbody = table.querySelector('tbody');
+            [...filtered].sort((a,b) => b.mean - a.mean).forEach((d, i) => {
+                const tr = document.createElement('tr');
+                tr.style.cursor = 'pointer';
+                tr.innerHTML = `<td class="rank-num">${i+1}</td><td>${d.name}<br><small>${d.county}</small></td><td><span class="val-badge" style="background:${d.color}">${d.mean.toFixed(1)}</span></td>`;
+                tr.onclick = () => focusMap(d);
+                tbody.appendChild(tr);
+            });
+            content.appendChild(table);
+        }
+        else if (currentTab === 'county') {
+            // 縣市大數據聚合
+            const countyMap = {};
+            allDistricts.forEach(d => {
+                if(!countyMap[d.county]) countyMap[d.county] = { sum: 0, count: 0 };
+                countyMap[d.county].sum += d.mean;
+                countyMap[d.county].count += 1;
+            });
+            const countyList = Object.keys(countyMap).map(name => ({
+                name, 
+                avg: countyMap[name].sum / countyMap[name].count,
+                count: countyMap[name].count
+            })).filter(c => c.name.toLowerCase().includes(query));
+
+            const table = document.createElement('table');
+            table.innerHTML = `<thead><tr><th>#</th><th>縣市名稱</th><th>平均 AQI</th></tr></thead><tbody></tbody>`;
+            const tbody = table.querySelector('tbody');
+            countyList.sort((a,b) => b.avg - a.avg).forEach((c, i) => {
+                const color = c.avg < 55 ? '#22c55e' : c.avg < 65 ? '#eab308' : c.avg < 75 ? '#f97316' : '#ef4444';
+                const tr = document.createElement('tr');
+                tr.style.cursor = 'pointer';
+                tr.innerHTML = `<td class="rank-num">${i+1}</td><td>${c.name}<span class="count-tag">(${c.count}區)</span></td><td><span class="val-badge" style="background:${color}">${c.avg.toFixed(1)}</span></td>`;
+                tr.onclick = () => { map.setView(countyCoords[c.name], 10); };
+                tbody.appendChild(tr);
+            });
+            content.appendChild(table);
+        }
+    }
+
+    function focusMap(d) { map.setView([d.lat, d.lng], 11); d.marker.openPopup(); }
+    window.onload = init;
+</script>
+</body>
+</html>
